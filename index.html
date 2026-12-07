@@ -18,6 +18,17 @@ function save(){localStorage.setItem('fp',JSON.stringify(data))}function go(p){p
 function k(e,i){return week+'|'+workout+'|'+e+'|'+i}function get(e,i,f){return(data.drafts[k(e,i)]||{})[f]||''}
 function put(e,i,f,v){data.drafts[k(e,i)]=data.drafts[k(e,i)]||{};data.drafts[k(e,i)][f]=v;save()}
 function bounds(range){let m=String(range).match(/(\d+)\s*-\s*(\d+)/);return m?[+m[1],+m[2]]:[null,null]}
+// Exercise-specific progression: the rep ceiling depends on each exercise's own range,
+// and effort thresholds differ between demanding compounds and lower-fatigue isolations.
+function progressionSpec(x){
+ const name=x[0];
+ if(name==='Plank')return {kind:'time',rir:null,label:'Progressione sul tempo'};
+ const main=['Incline chest press','Flat chest press','45° leg press','T-bar row','Dumbbell Romanian deadlift','Incline dumbbell press 30°'];
+ const secondary=['Low row neutral','Triangle lat pulldown','Smith lunge','One-arm dumbbell row'];
+ if(main.includes(name))return {kind:'compound',rir:2,label:'Multiarticolare: RIR almeno 2'};
+ if(secondary.includes(name))return {kind:'compound',rir:2,label:'Macchina/rematore/mono-laterale: RIR almeno 2'};
+ return {kind:'isolation',rir:1,label:'Isolamento: RIR almeno 1, tecnica pulita'};
+}
 function lastExerciseSession(ex,workoutName=workout){
  let rows=data.logs.filter(z=>z.workout===workoutName&&z.exercise===ex);
  if(!rows.length)return[];
@@ -26,40 +37,57 @@ function lastExerciseSession(ex,workoutName=workout){
  return rows.filter(z=>new Date(z.date).toDateString()===day).sort((a,b)=>a.set-b.set);
 }
 function progressionFor(x,workoutName=workout){
- let [lo,hi]=bounds(x[2]), rows=lastExerciseSession(x[0],workoutName);
- let fallback=String(x[3]), loadSource=rows.find(z=>z.load!==''&&z.load!=null)?.load||fallback;
- let n=parseFloat(String(loadSource).replace(',','.'));if(!Number.isFinite(n))n=parseFloat(fallback);
- let load=String(n).replace('.',','), targets=Array(x[1]).fill(lo===null?x[2]:lo+1), advanced=false;
+ const spec=progressionSpec(x),[lo,hi]=bounds(x[2]),rows=lastExerciseSession(x[0],workoutName);
+ const fallback=String(x[3]);
+ const nums=rows.map(z=>parseFloat(String(z.load??'').replace(',','.'))).filter(Number.isFinite);
+ // If the previous session used ramping loads, start the next session at its lightest work-set load.
+ let n=nums.length?Math.min(...nums):parseFloat(fallback);if(!Number.isFinite(n))n=0;
+ let load=String(n).replace('.',','),ladder=(lo===6&&hi===8&&x[1]===3),targets=lo===null?Array(x[1]).fill(x[2]):(ladder?[7,6,6]:Array(x[1]).fill(lo)),advanced=false,hold=false;
+ if(spec.kind==='time'){
+   const sets=Array.from({length:x[1]},(_,i)=>rows.find(z=>Number(z.set)===i+1));
+   const secs=sets.map(z=>z&&z.reps!==''?Number(z.reps):0);
+   const timeAdvanced=sets.every(Boolean)&&secs.every(v=>v>=hi);
+   if(timeAdvanced)targets=Array(x[1]).fill(hi);
+   else targets=secs.map((v,i)=>sets[i]?Math.max(lo,Math.min(hi,v+5)):lo);
+   return {load:'Corpo libero',target:targets.join('/'),advanced:false,timeAdvanced,step:0,hasHistory:rows.length>0,hold:false,spec};
+ }
  if(rows.length&&lo!==null){
-   let sets=Array.from({length:x[1]},(_,i)=>rows.find(z=>Number(z.set)===i+1));
-   let reps=sets.map(z=>z&&z.reps!==''?Number(z.reps):lo);
-   let rirOK=sets.map(z=>!!z&&z.rir!==''&&Number(z.rir)>=x[5]);
-   let allTop=sets.every(Boolean)&&reps.every(v=>v>=hi)&&rirOK.every(Boolean);
+   const sets=Array.from({length:x[1]},(_,i)=>rows.find(z=>Number(z.set)===i+1));
+   const reps=sets.map(z=>z&&z.reps!==''?Number(z.reps):lo);
+   const rirOK=sets.map(z=>!!z&&z.rir!==''&&Number(z.rir)>=spec.rir);
+   const complete=sets.every(Boolean);
+   const allTop=complete&&reps.every(v=>v>=hi)&&rirOK.every(Boolean);
    if(allTop&&x[6]>0){
      n=Math.round((n+x[6])*100)/100;load=String(n).replace('.',',');
-     targets=Array(x[1]).fill(lo+1);advanced=true;
+     targets=ladder?[7,6,6]:Array(x[1]).fill(lo);advanced=true;
    }else{
-     targets=reps.map((v,i)=>{
-       if(!sets[i])return lo+1;
-       if(!rirOK[i])return Math.max(lo,Math.min(hi,v));
-       return Math.min(hi,Math.max(lo,v+1));
-     });
+     hold=complete&&sets.some((z,i)=>!rirOK[i]);
+     targets=reps.map((v,i)=>sets[i]?Math.max(lo,Math.min(hi,v)):lo);
+     if(ladder){
+       // Rep ladder: 7-6-6 → 7-7-6 → 7-7-7 → 8-7-7 → 8-8-7 → 8-8-8.
+       // Only advance one set at a time, in order 2 → 3 → 1, provided its RIR is adequate.
+       let nextIndex=reps[1]<reps[0]?1:(reps[2]<reps[1]?2:(reps[0]<hi?0:(reps[1]<hi?1:(reps[2]<hi?2:-1))));
+       if(nextIndex>=0&&sets[nextIndex]&&rirOK[nextIndex]&&reps[nextIndex]<hi)targets[nextIndex]=Math.min(hi,reps[nextIndex]+1);
+     }else{
+       targets=reps.map((v,i)=>!sets[i]?lo:(!rirOK[i]?Math.max(lo,Math.min(hi,v)):Math.min(hi,Math.max(lo,v+1))));
+     }
    }
  }
- return {load,target:targets.join('/'),advanced,step:x[6],hasHistory:rows.length>0};
+ return {load,target:targets.join('/'),advanced,step:x[6],hasHistory:rows.length>0,hold,spec};
 }
 function currentLoad(ex,base){let draft=get(ex,0,'load');if(draft)return draft;let x=P[workout].find(a=>a[0]===ex);return x?progressionFor(x,workout).load:base}
 function toast(s){let t=document.getElementById('toast');t.textContent=s;t.className='toast';setTimeout(()=>t.className='toast hidden',1800)}
 function render(){title.textContent={today:'Oggi',workout:'Allenamento',progress:'Progressi',nutrition:'Nutrizione',more:'Altro'}[page];app.innerHTML=page==='today'?today():page==='workout'?work():page==='progress'?prog():page==='nutrition'?nut():more()}
 function today(){return`<section class="hero"><small>IL TUO ALLENAMENTO</small><h2>${workout}</h2><p>Settimana ${week} · I dati vengono salvati automaticamente mentre compili le serie.</p><button class="primary" onclick="go('workout')">Inizia allenamento</button></section><div class="grid"><div><b>${data.logs.length}</b><span>serie registrate</span></div><div><b>5 g</b><span>creatina/die</span></div><div><b>175 g</b><span>proteine</span></div></div>`}
-function work(){let h=`<div class="chips">${Object.keys(P).map(x=>`<button onclick="workout='${x}';render()" class="${x==workout?'active':''}">${x}</button>`).join('')}</div><div class="controls">Settimana <select onchange="week=+this.value;render()">${[1,2,3,4,5,6,7,8].map(x=>`<option ${x==week?'selected':''}>${x}</option>`)}</select></div><div class="session"><b>${workout} · Settimana ${week}</b><button class="secondary" onclick="saveWorkout()">💾 Salva</button></div><div class="hint">Progressione autoregolata: il carico segue le tue prestazioni, non aumenta solo perché cambia la settimana. Se fai 8/7/7, il prossimo obiettivo è 8/8/8; quando completi tutte le serie al limite alto con RIR almeno 2, aumenta il carico e riparti da 7/7/7. Se il RIR è basso, consolida il risultato.</div>`;
-P[workout].forEach(x=>{let pr=progressionFor(x);let target=pr.target;let shownLoad=currentLoad(x[0],x[3]);h+=`<article><div class="etop"><div><h3>${x[0]}</h3><p><b>Target:</b> ${target}</p></div><div class="load"><small>${pr.advanced?'NUOVO CARICO DA USARE':'CARICO DA USARE'}</small><strong>${shownLoad} kg</strong></div></div>${pr.advanced?`<p class="success-note">🎯 Tutte le serie al limite alto con RIR adeguato: carico aumentato di ${x[6]} kg. Riparti da ${target}.</p>`:pr.hasHistory?`<p class="meta">Target aggiornato in base all'ultima seduta registrata.</p>`:''}<p class="meta">${x[1]} serie · ${x[4]}″ recupero · RIR ${x[5]} · Incremento previsto ${x[6]||'—'} kg</p>${Array.from({length:x[1]},(_,i)=>`<div class="set"><b>${i+1}</b><input inputmode="numeric" placeholder="Reps" value="${get(x[0],i,'reps')}" oninput="put('${x[0].replaceAll("'","\\'")}',${i},'reps',this.value)"><input inputmode="decimal" placeholder="Kg" value="${get(x[0],i,'load')||shownLoad}" oninput="put('${x[0].replaceAll("'","\\'")}',${i},'load',this.value)"><input inputmode="numeric" placeholder="RIR" value="${get(x[0],i,'rir')}" oninput="put('${x[0].replaceAll("'","\\'")}',${i},'rir',this.value)"><button onclick="saveSet('${x[0].replaceAll("'","\\'")}',${i})">✓</button></div>`).join('')}<button class="timerbtn" onclick="openTimerPicker(${x[4]})">⏱ Recupero ${x[4]}″</button></article>`});
+function work(){let h=`<div class="chips">${Object.keys(P).map(x=>`<button onclick="workout='${x}';render()" class="${x==workout?'active':''}">${x}</button>`).join('')}</div><div class="controls">Settimana <select onchange="week=+this.value;render()">${[1,2,3,4,5,6,7,8].map(x=>`<option ${x==week?'selected':''}>${x}</option>`)}</select></div><div class="session"><b>${workout} · Settimana ${week}</b><button class="secondary" onclick="saveWorkout()">💾 Salva</button></div><div class="hint">Progressione specifica per esercizio: ogni movimento ha il proprio range. Si aumenta il carico solo quando tutte le serie raggiungono il limite alto del proprio range con il RIR richiesto. Se una serie resta indietro o il RIR è troppo basso, si consolida: niente aumenti automatici solo perché cambia la settimana.</div>`;
+P[workout].forEach(x=>{let pr=progressionFor(x),target=pr.target,shownLoad=currentLoad(x[0],x[3]),spec=pr.spec||progressionSpec(x);h+=`<article><div class="etop"><div><h3>${x[0]}</h3><p><b>Target:</b> ${target} ${spec.kind==='time'?'sec':'reps'}</p></div><div class="load"><small>${pr.advanced?'NUOVO CARICO DA USARE':'CARICO DA USARE'}</small><strong>${spec.kind==='time'?'Corpo libero':shownLoad+' kg'}</strong></div></div>${pr.timeAdvanced?`<p class="success-note">🎯 Hai raggiunto ${bounds(x[2])[1]} secondi in tutte le serie. Ora aumenta la difficoltà del plank (variante più impegnativa o piccolo sovraccarico) e riparti da 30–40 secondi.</p>`:pr.advanced?`<p class="success-note">🎯 Tutte le serie hanno raggiunto il limite alto (${bounds(x[2])[1]}) con RIR adeguato. Prossima seduta: ${shownLoad} kg, target ${target}.</p>`:pr.hold?`<p class="meta">Carico da consolidare: almeno una serie non ha rispettato il RIR richiesto (${spec.rir}). Ripeti senza forzare.</p>`:pr.hasHistory?`<p class="meta">Target aggiornato in base all'ultima seduta registrata.</p>`:''}<p class="meta">${x[1]} serie · ${x[4]}″ recupero · ${spec.label} · Range ${x[2]} ${spec.kind==='time'?'secondi':'ripetizioni'}${spec.kind==='time'?'':` · incremento previsto ${x[6]} kg`}</p>${Array.from({length:x[1]},(_,i)=>`<div class="set" style="${spec.kind==='time'?'grid-template-columns:28px 1fr 42px':''}"><b>${i+1}</b><input inputmode="numeric" placeholder="${spec.kind==='time'?'sec':(target.split('/')[i]||'Reps')}" value="${get(x[0],i,'reps')}" oninput="put('${x[0].replaceAll("'","\\'")}',${i},'reps',this.value)">${spec.kind==='time'?'':`<input inputmode="decimal" placeholder="Kg" value="${get(x[0],i,'load')||shownLoad}" oninput="put('${x[0].replaceAll("'","\\'")}',${i},'load',this.value)"><input inputmode="numeric" placeholder="RIR" value="${get(x[0],i,'rir')}" oninput="put('${x[0].replaceAll("'","\\'")}',${i},'rir',this.value)">`}<button onclick="saveSet('${x[0].replaceAll("'","\\'")}',${i})">✓</button></div>`).join('')}<button class="timerbtn" onclick="openTimerPicker(${x[4]})">⏱ Recupero ${x[4]}″</button></article>`});
 return h+`<div class="bottom"><button class="primary wide" onclick="saveWorkout()">💾 SALVA E TERMINA ALLENAMENTO</button></div>`}
-function saveSet(e,i){let r=get(e,i,'reps');if(!r)return toast('Inserisci le ripetizioni');let row={date:new Date().toISOString(),week,workout,exercise:e,set:i+1,reps:r,load:get(e,i,'load')||currentLoad(e,P[workout].find(x=>x[0]===e)?.[3]||''),rir:get(e,i,'rir')};let todayKey=new Date().toDateString();let ix=data.logs.findIndex(z=>z.week==week&&z.workout===workout&&z.exercise===e&&z.set==i+1&&new Date(z.date).toDateString()===todayKey);if(ix>=0)data.logs[ix]=row;else data.logs.push(row);save();toast('Serie salvata')}
-function saveWorkout(){let n=0;P[workout].forEach(x=>{for(let i=0;i<x[1];i++){let r=get(x[0],i,'reps');if(r){let row={date:new Date().toISOString(),week,workout,exercise:x[0],set:i+1,reps:r,load:get(x[0],i,'load')||currentLoad(x[0],x[3]),rir:get(x[0],i,'rir')};let todayKey=new Date().toDateString();let ix=data.logs.findIndex(z=>z.week==week&&z.workout===workout&&z.exercise===x[0]&&z.set==i+1&&new Date(z.date).toDateString()===todayKey);if(ix>=0)data.logs[ix]=row;else{data.logs.push(row);n++}}}});if(!data.completed.some(z=>z.week==week&&z.workout===workout&&new Date(z.date).toDateString()===new Date().toDateString()))data.completed.push({date:new Date().toISOString(),week,workout});save();toast('Allenamento salvato · '+n+' nuove serie')}
-function exerciseHistory(ex,workoutName=null){let rows=data.logs.filter(z=>z.exercise===ex&&(!workoutName||z.workout===workoutName)).sort((a,b)=>new Date(b.date)-new Date(a.date));if(!rows.length)return '<p class=\"meta\">Nessuna serie registrata.</p>';let day=new Date(rows[0].date).toDateString();let latest=rows.filter(z=>new Date(z.date).toDateString()===day).sort((a,b)=>a.set-b.set);return `<p class=\"meta\">Ultima seduta: ${new Date(rows[0].date).toLocaleDateString('it-IT')}</p><p><b>${latest.map(z=>z.reps).join(' / ')}</b> ripetizioni · ${latest.map(z=>z.load).filter((v,i,a)=>a.indexOf(v)===i).join(' / ')} kg</p>`}
-function progressionDashboard(){return Object.keys(P).map(w=>`<h2 class=\"section-title\">${w}</h2>`+P[w].map(x=>{let pr=progressionFor(x,w);let rows=data.logs.filter(z=>z.workout===w&&z.exercise===x[0]).sort((a,b)=>new Date(b.date)-new Date(a.date));let latest=rows[0];let suggested=pr.load;let state=pr.advanced?`<span class=\"pill good\">AUMENTA ORA</span>`:`<span class=\"pill\">Continua a progredire</span>`;return `<article class=\"progress-card\"><div class=\"progress-head\"><div><h3>${x[0]}</h3><p class=\"meta\">${w} · ${x[1]} serie · range ${x[2]}</p></div>${state}</div><div class=\"progress-numbers\"><div><small>Carico suggerito</small><b>${suggested} kg</b></div><div><small>Prossimo target</small><b>${pr.target}</b></div></div>${exerciseHistory(x[0],w)}${pr.advanced?`<p class=\"success-note\">Hai completato tutte le serie al limite alto con RIR adeguato. Prossima seduta: ${pr.load} kg per ${pr.target} ripetizioni.</p>`:''}</article>`}).join('')).join('')}
-function prog(){return`<article><h2>Peso</h2><div class=\"row\"><input id=\"w\" placeholder=\"86.0 kg\" inputmode=\"decimal\"><button class=\"secondary\" onclick=\"addW()\">Salva</button></div></article><article><h2>Storico peso</h2>${data.weights.slice(-12).reverse().map(x=>`<p><b>${x.v} kg</b> — ${x.d}</p>`).join('')||'<p>Nessun dato.</p>'}</article><article><h2>Progressione carichi</h2><p>Ogni esercizio ha una progressione indipendente. Il carico non è preimpostato in base alla settimana: parte dal riferimento iniziale e si aggiorna in base alle serie realmente registrate. Quando completi tutte le serie al limite alto con RIR almeno 2, la seduta successiva propone l'incremento previsto e riparte da un target più basso.</p></article>${progressionDashboard()}`}
+
+function saveSet(e,i){let r=get(e,i,'reps');if(!r)return toast('Inserisci le ripetizioni/secondi');let spec=progressionSpec(P[workout].find(x=>x[0]===e));let row={date:new Date().toISOString(),week,workout,exercise:e,set:i+1,reps:r,load:spec.kind==='time'?'':(get(e,i,'load')||currentLoad(e,P[workout].find(x=>x[0]===e)?.[3]||'')),rir:get(e,i,'rir')};let todayKey=new Date().toDateString();let ix=data.logs.findIndex(z=>z.week==week&&z.workout===workout&&z.exercise===e&&z.set==i+1&&new Date(z.date).toDateString()===todayKey);if(ix>=0)data.logs[ix]=row;else data.logs.push(row);save();toast('Serie salvata')}
+function saveWorkout(){let n=0;P[workout].forEach(x=>{for(let i=0;i<x[1];i++){let r=get(x[0],i,'reps');if(r){let row={date:new Date().toISOString(),week,workout,exercise:x[0],set:i+1,reps:r,load:progressionSpec(x).kind==='time'?'':(get(x[0],i,'load')||currentLoad(x[0],x[3])),rir:get(x[0],i,'rir')};let todayKey=new Date().toDateString();let ix=data.logs.findIndex(z=>z.week==week&&z.workout===workout&&z.exercise===x[0]&&z.set==i+1&&new Date(z.date).toDateString()===todayKey);if(ix>=0)data.logs[ix]=row;else{data.logs.push(row);n++}}}});if(!data.completed.some(z=>z.week==week&&z.workout===workout&&new Date(z.date).toDateString()===new Date().toDateString()))data.completed.push({date:new Date().toISOString(),week,workout});save();toast('Allenamento salvato · '+n+' nuove serie')}
+function exerciseHistory(ex,workoutName=null){let rows=data.logs.filter(z=>z.exercise===ex&&(!workoutName||z.workout===workoutName)).sort((a,b)=>new Date(b.date)-new Date(a.date));if(!rows.length)return '<p class=\"meta\">Nessuna serie registrata.</p>';let day=new Date(rows[0].date).toDateString();let latest=rows.filter(z=>new Date(z.date).toDateString()===day).sort((a,b)=>a.set-b.set);return `<p class=\"meta\">Ultima seduta: ${new Date(rows[0].date).toLocaleDateString('it-IT')}</p><p><b>${latest.map(z=>z.reps).join(' / ')}</b> ${ex==='Plank'?'secondi':'ripetizioni'}${ex==='Plank'?'':` · ${latest.map(z=>z.load).filter((v,i,a)=>a.indexOf(v)===i).join(' / ')} kg`}</p>`}
+function progressionDashboard(){return Object.keys(P).map(w=>`<h2 class=\"section-title\">${w}</h2>`+P[w].map(x=>{let pr=progressionFor(x,w);let rows=data.logs.filter(z=>z.workout===w&&z.exercise===x[0]).sort((a,b)=>new Date(b.date)-new Date(a.date));let latest=rows[0];let suggested=pr.load;let spec=pr.spec||progressionSpec(x);let state=pr.advanced?`<span class=\"pill good\">AUMENTA ORA</span>`:`<span class=\"pill\">Continua a progredire</span>`;return `<article class=\"progress-card\"><div class=\"progress-head\"><div><h3>${x[0]}</h3><p class=\"meta\">${w} · ${x[1]} serie · range ${x[2]}</p></div>${state}</div><div class=\"progress-numbers\"><div><small>Carico suggerito</small><b>${spec.kind==='time'?'Corpo libero':suggested+' kg'}</b></div><div><small>Prossimo target</small><b>${pr.target}</b></div></div>${exerciseHistory(x[0],w)}<p class="meta">${spec.label} · ${spec.kind==='time'?'progressione in secondi':'range '+x[2]+' reps'}</p>${pr.advanced?`<p class=\"success-note\">Hai completato tutte le serie al limite alto con RIR adeguato. Prossima seduta: ${pr.load} kg per ${pr.target} ripetizioni.</p>`:''}</article>`}).join('')).join('')}
+function prog(){return`<article><h2>Peso</h2><div class=\"row\"><input id=\"w\" placeholder=\"86.0 kg\" inputmode=\"decimal\"><button class=\"secondary\" onclick=\"addW()\">Salva</button></div></article><article><h2>Storico peso</h2>${data.weights.slice(-12).reverse().map(x=>`<p><b>${x.v} kg</b> — ${x.d}</p>`).join('')||'<p>Nessun dato.</p>'}</article><article><h2>Progressione carichi</h2><p>La progressione è individuale: multiarticolari con RIR almeno 2, esercizi secondari con RIR almeno 2, isolamenti con RIR almeno 1. Il carico sale solo quando tutte le serie raggiungono il limite alto del range specifico; il plank progredisce in secondi, non in kg. Le settimane non aumentano automaticamente i pesi.</p></article>${progressionDashboard()}`}
 function addW(){let v=w.value;if(v){data.weights.push({v,d:new Date().toLocaleDateString('it-IT')});save();render()}}
 function nut(){
  let d=data.daily[nutritionDate]||{},kind=d.kind||'ON';
