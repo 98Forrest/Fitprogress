@@ -28,3 +28,8 @@ Aggiornamento GitHub Pages:
 5. Dopo l'avvio, vai su Altro ed esporta il backup pre-pulizia conservato nell'app.
 
 Non caricare file JSON personali in un repository GitHub pubblico.
+
+
+FitProgress v5.3: progressione specifica per tipologia di esercizio, criteri RIR distinti, progressione del plank in secondi. Nessun aumento automatico legato al numero della settimana.
+
+Progressione: 6-8 su tre serie segue la scala 7-6-6 → 7-7-6 → 7-7-7 → 8-7-7 → 8-8-7 → 8-8-8; al raggiungimento del top con RIR adeguato si aumenta il carico e si riparte da 7-6-6. Gli altri range seguono la propria progressione per serie. Il plank aumenta in secondi.
